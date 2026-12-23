@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reel Recap</title>
+<style>
+  body{margin:0;background:#0f1115;color:#f2f3f5;font-family:system-ui,sans-serif}
+  main{max-width:440px;margin:auto;padding:20px}
+  h1{margin:0;font-size:26px}
+  p{color:#a3a8b3;margin:6px 0 18px}
+  .tabs,.grid{display:grid;gap:10px}
+  .tabs{grid-template-columns:repeat(4,1fr);margin-bottom:16px}
+  button{padding:12px 0;border:0;border-radius:12px;background:#1b1e25;color:#f2f3f5;font-weight:600;font-size:15px}
+  button[aria-pressed="true"]{background:#2dd4bf;color:#06201c}
+  .grid{grid-template-columns:1fr 1fr}
+  .card{background:#1b1e25;border-radius:16px;padding:16px}
+  .wide{grid-column:span 2}
+  .label{color:#a3a8b3;font-size:14px}
+  .num{font-size:28px;font-weight:700;margin-top:6px}
+  .upload{display:block;text-align:center;padding:14px;border-radius:12px;border:2px dashed #2dd4bf;font-weight:600}
+  #status{font-size:13px;margin:8px 0 16px;overflow-wrap:anywhere}
+  small{display:block;color:#a3a8b3;margin-top:18px;text-align:center}
+</style>
+</head>
+<body>
+<main>
+  <h1>Reel Recap</h1>
+  <p>All your Reels activity in one place</p>
+  <label class="upload">Upload Instagram ZIP (JSON)<input type="file" id="zip" accept=".zip" hidden></label>
+  <p id="status">Showing sample data. Your file is read on this device and is not sent anywhere.</p>
+  <div class="tabs">
+    <button data-days="1">1D</button>
+    <button data-days="7">1W</button>
+    <button data-days="30">1M</button>
+    <button data-days="365">1Y</button>
+  </div>
+  <div class="grid" id="cards"></div>
+  <small id="note">Demo with made-up data. Not connected to Instagram.</small>
+  <small id="privacy" hidden>This site counts visits with GoatCounter (including browser, rough location and screen size). Your ZIP file is never sent.</small>
+</main>
+<script>
+// Put your GoatCounter code between the quotes to count visitors
+const GOATCOUNTER_CODE = "reelrecapmadhu";
+if (GOATCOUNTER_CODE) {
+  const counter = document.createElement("script");
+  counter.async = true;
+  counter.src = "https://gc.zgo.at/count.js";
+  counter.dataset.goatcounter = "https://" + GOATCOUNTER_CODE + ".goatcounter.com/count";
+  document.body.appendChild(counter);
+  document.getElementById("privacy").hidden = false;
+}
+
+// 1. Make up 365 days of activity (day 0 = today)
+const data = [];
+for (let i = 0; i < 365; i++) {
+  const watched = 60 + (i * 37) % 90;          // between 60 and 149
+  data.push({
+    watched: watched,
+    likes: Math.round(watched * 0.12),
+    comments: i % 4,
+    shares: 2 + i % 6,
+    minutes: Math.round(watched * 20 / 60)     // about 20 seconds per reel
+  });
+}
+
+// 2. Add up one item over the last "days" days
+function total(key, days) {
+  return data.slice(0, days).reduce((sum, day) => sum + day[key], 0);
+}
+
+// 3. Show the cards for the chosen period
+let real = null;   // filled after a ZIP is uploaded
+let period = 1;
+
+function show(days) {
+  period = days;
+  if (real) return showReal(days);
+  const minutes = total("minutes", days);
+  const cards = [
+    ["Reels watched", total("watched", days).toLocaleString("en-IN"), "wide"],
+    ["Likes", total("likes", days).toLocaleString("en-IN")],
+    ["Comments", total("comments", days).toLocaleString("en-IN")],
+    ["Shares", total("shares", days).toLocaleString("en-IN")],
+    ["Screen time", Math.floor(minutes / 60) + "h " + (minutes % 60) + "m"]
+  ];
+  draw(cards, days);
+}
+
+function showReal(days) {
+  const since = Date.now() / 1000 - days * 86400;
+  const count = list => list ? list.filter(t => t >= since).length.toLocaleString("en-IN") : "Not found";
+  draw([
+    ["Videos watched", count(real.watched), "wide"],
+    ["Posts and Reels liked", count(real.likes)],
+    ["Comments", count(real.comments)],
+    ["Shares", "Not counted"],
+    ["Screen time", "Not counted"]
+  ], days);
+}
+
+function draw(cards, days) {
+  document.getElementById("cards").innerHTML = cards.map(c =>
+    `<div class="card ${c[2] || ""}"><div class="label">${c[0]}</div><div class="num">${c[1]}</div></div>`
+  ).join("");
+  document.querySelectorAll("button").forEach(b =>
+    b.setAttribute("aria-pressed", Number(b.dataset.days) === days));
+}
+
+document.querySelectorAll("button").forEach(b =>
+  b.onclick = () => show(Number(b.dataset.days)));
+// 4. Read only the files we need from the ZIP
+async function readZip(file) {
+  const bytes = async (from, length) => new DataView(await file.slice(from, from + length).arrayBuffer());
+  const tailStart = Math.max(0, file.size - 65557);
+  const tail = await bytes(tailStart, file.size - tailStart);
+  let end = tail.byteLength - 22;
+  while (end >= 0 && tail.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error("This is not a ZIP file.");
+  const size = tail.getUint32(end + 12, true), start = tail.getUint32(end + 16, true);
+  if (start === 0xffffffff) throw new Error("ZIP is too large. Export activity only, without media.");
+  const dir = await bytes(start, size);
+  const found = { watched: null, likes: null, comments: null }, names = [];
+  for (let p = 0; p < dir.byteLength;) {
+    const method = dir.getUint16(p + 10, true), packed = dir.getUint32(p + 20, true);
+    const nameLen = dir.getUint16(p + 28, true), offset = dir.getUint32(p + 42, true);
+    const name = new TextDecoder().decode(new Uint8Array(dir.buffer, p + 46, nameLen));
+    p += 46 + nameLen + dir.getUint16(p + 30, true) + dir.getUint16(p + 32, true);
+    const short = name.split("/").pop();
+    const kind = /^videos_watched.*\.json$/.test(short) ? "watched"
+      : /^liked_posts.*\.json$/.test(short) ? "likes"
+      : /^(post_comments|reels_comments).*\.json$/.test(short) ? "comments" : null;
+    if (!kind) continue;
+    const head = await bytes(offset, 30);
+    const from = offset + 30 + head.getUint16(26, true) + head.getUint16(28, true);
+    let blob = file.slice(from, from + packed);
+    if (method === 8) blob = await new Response(blob.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
+    found[kind] = (found[kind] || []).concat(times(JSON.parse(await blob.text())));
+    names.push(short);
+  }
+  if (!names.length) throw new Error("No matching JSON files found. Check that you chose JSON, not HTML.");
+  return { found, names };
+}
+
+// One time stamp for each record in a file
+function times(json) {
+  const list = Array.isArray(json) ? json : Object.values(json).find(Array.isArray) || [json];
+  const find = o => {
+    if (!o || typeof o !== "object") return 0;
+    if (typeof o.timestamp === "number" && o.timestamp) return o.timestamp;
+    for (const v of Object.values(o)) { const t = find(v); if (t) return t; }
+    return 0;
+  };
+  return list.map(find).filter(Boolean);
+}
+
+document.getElementById("zip").onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const status = document.getElementById("status");
+  status.textContent = "Reading...";
+  try {
+    const result = await readZip(file);
+    real = result.found;
+    status.textContent = "Loaded: " + result.names.join(", ");
+    document.getElementById("note").textContent = "Counts come from your export file. They may be incomplete and are not live.";
+    show(period);
+  } catch (err) {
+    status.textContent = err.message;
+  }
+};
+
+show(1);
+</script>
+</body>
+</html>
